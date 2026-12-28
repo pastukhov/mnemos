@@ -117,14 +117,14 @@ class CIProofTests(unittest.TestCase):
   def test_missing_failed_or_skipped_ci_cannot_pass(self):
     paths = list(gate.EXPECTED_CI)
     run = self.workflow_run(paths[0])
-    with patch.object(gate, 'api_json', return_value=self.pr()), patch.object(gate, 'api_pages', return_value=[{'workflow_runs': []}]):
+    with patch.object(gate, 'api_json', side_effect=[self.pr(), {'behind_by': 0}]), patch.object(gate, 'api_pages', return_value=[{'workflow_runs': []}]):
       self.assertFalse(gate.ci_passed(self.repo, self.number, SHA, BASE))
-    with patch.object(gate, 'api_json', return_value=self.pr()), patch.object(gate, 'api_pages', return_value=[{'workflow_runs': [
+    with patch.object(gate, 'api_json', side_effect=[self.pr(), {'behind_by': 0}]), patch.object(gate, 'api_pages', return_value=[{'workflow_runs': [
         run, dict(run, id=2, conclusion='failure')]}]):
       self.assertFalse(gate.ci_passed(self.repo, self.number, SHA, BASE))
     jobs = [{'name': name, 'status': 'completed', 'conclusion': 'skipped'}
         for name in gate.EXPECTED_CI[paths[0]][1]]
-    with patch.object(gate, 'api_json', return_value=self.pr()), patch.object(gate, 'api_pages', side_effect=[
+    with patch.object(gate, 'api_json', side_effect=[self.pr(), {'behind_by': 0}]), patch.object(gate, 'api_pages', side_effect=[
         [{'workflow_runs': [run]}], [{'jobs': jobs}]]):
       self.assertFalse(gate.ci_passed(self.repo, self.number, SHA, BASE))
 
@@ -134,7 +134,7 @@ class CIProofTests(unittest.TestCase):
       pages += [[{'workflow_runs': [self.workflow_run(path, idx)]}],
            [{'jobs': [{'name': name, 'status': 'completed', 'conclusion': 'success'}
                 for name in names]}]]
-    with patch.object(gate, 'api_json', return_value=self.pr()), patch.object(gate, 'api_pages', side_effect=pages):
+    with patch.object(gate, 'api_json', side_effect=[self.pr(), {'behind_by': 0}]), patch.object(gate, 'api_pages', side_effect=pages):
       self.assertTrue(gate.ci_passed(self.repo, self.number, SHA, BASE))
 
   def test_workflow_completion_uses_api_verified_association(self):
@@ -175,6 +175,24 @@ class CIProofTests(unittest.TestCase):
     with patch.object(gate, 'api_json', side_effect=[run, pr]), patch.object(gate, 'verify', return_value=0) as verify:
       self.assertEqual(gate.verify_ci_completion(self.repo, 1, BASE), 0)
       verify.assert_called_once_with(self.repo, self.number, new_sha, BASE)
+
+  def test_base_update_revalidates_all_open_heads(self):
+    pr = self.pr()
+    second = dict(pr, number=11)
+    with patch.object(gate, 'api_json', return_value={'commit': {'sha': BASE}}), patch.object(gate, 'api_pages', return_value=[[pr, second]]), patch.object(gate, 'verify', side_effect=[1, 0]) as verify:
+      self.assertEqual(gate.verify_base_update(self.repo, BASE), 0)
+      self.assertEqual([x.args[1] for x in verify.call_args_list], [10, 11])
+      self.assertTrue(all(x.kwargs == {'attempts': 1} for x in verify.call_args_list))
+
+  def test_stale_base_push_ignores_outdated_event(self):
+    with patch.object(gate, 'api_json', return_value={'commit': {'sha': SHA}}), patch.object(gate, 'api_pages') as pages:
+      self.assertEqual(gate.verify_base_update(self.repo, BASE), 1)
+      pages.assert_not_called()
+
+  def test_base_not_in_tested_head_cannot_pass_even_with_mutable_run_association(self):
+    with patch.object(gate, 'api_json', side_effect=[self.pr(), {'behind_by': 1}]), patch.object(gate, 'api_pages') as pages:
+      self.assertFalse(gate.ci_passed(self.repo, self.number, SHA, BASE))
+      pages.assert_not_called()
 
   def test_ci_failure_after_review_revokes_success(self):
     with patch.object(gate, 'current_head', return_value=True), patch.object(gate, 'wait', return_value=0), patch.object(gate, 'ci_passed', side_effect=[True, False]), patch.object(gate, 'publish') as publish:

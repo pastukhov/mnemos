@@ -59,7 +59,8 @@ def wait(repo, number, sha, attempts=60):
       if result == 'blocked':
         print('::error::Check Codex findings, review status and summary format.')
         return 1
-    time.sleep(15)
+    if attempts > 1:
+      time.sleep(15)
   print('::error::No completed Codex review for this revision. Request @codex review on the PR.')
   return 1
 
@@ -154,6 +155,12 @@ def ci_passed(repo, number, sha, base):
   # Check all required workflows on this exact PR head/base, including the
   # latest rerun and every expected job (workflow success can mask skips).
   pr = api_json(f'repos/{repo}/pulls/{number}')
+  # A run's pull_requests association can reflect the current PR rather
+  # than its historical base. Require the exact base to be an ancestor of
+  # the tested head so the checked tree already contains the base update.
+  comparison = api_json(f'repos/{repo}/compare/{base}...{sha}')
+  if comparison.get('behind_by') != 0:
+    return False
   for path, (_, expected_jobs) in EXPECTED_CI.items():
     filename = path.rsplit('/', 1)[1]
     endpoint = (f'repos/{repo}/actions/workflows/{filename}/runs'
@@ -194,7 +201,7 @@ def publish(repo, sha, state, description):
     input=json.dumps(payload), text=True, check=True, timeout=30)
 
 
-def verify(repo, number, sha, base):
+def verify(repo, number, sha, base, attempts=60):
   # Revisions come from authenticated GitHub API data, never PR files.
   if not all(re.fullmatch(r'[0-9a-f]{40}', value) for value in (sha, base)):
     raise ValueError('Invalid event revision')
@@ -205,7 +212,7 @@ def verify(repo, number, sha, base):
     if not ci_passed(repo, number, sha, base):
       publish(repo, sha, 'failure', 'Required exact-head CI did not pass')
       return 1
-    if wait(repo, number, sha) != 0:
+    if wait(repo, number, sha, attempts=attempts) != 0:
       publish(repo, sha, 'failure', 'Codex review did not pass')
       return 1
     # The PR may have changed while polling; never report success for a
@@ -242,10 +249,30 @@ def verify_ci_completion(repo, run_id, base):
   return verify(repo, pr['number'], pr['head']['sha'], base)
 
 
+def verify_base_update(repo, base):
+  # Trusted push on main only. Revoking prior success is essential even
+  # if the PR's head SHA does not move.
+  main = api_json(f'repos/{repo}/branches/main')
+  if main['commit']['sha'] != base:
+    return 1
+  pulls = [p for page in api_pages(f'repos/{repo}/pulls?state=open&base=main&per_page=100')
+       for p in page]
+  for pr in pulls:
+    if pr['base']['sha'] != base:
+      continue
+    number, sha = pr['number'], pr['head']['sha']
+    # verify publishes pending/failure when the proof is not available.
+    # Do not stop checking other open PRs because one lacks green CI.
+    verify(repo, number, sha, base, attempts=1)
+  return 0
+
+
 if __name__ == '__main__':
   repo, base = os.environ['GITHUB_REPOSITORY'], os.environ['PR_BASE']
   if os.environ.get('GITHUB_EVENT_NAME') == 'issue_comment':
     raise SystemExit(verify_summary_change(repo, int(os.environ['PR_NUMBER']), base))
   if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_run':
     raise SystemExit(verify_ci_completion(repo, int(os.environ['CI_RUN_ID']), base))
+  if os.environ.get('GITHUB_EVENT_NAME') == 'push':
+    raise SystemExit(verify_base_update(repo, base))
   raise SystemExit('Unsupported event')
