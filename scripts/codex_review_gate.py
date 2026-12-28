@@ -111,11 +111,12 @@ def association(run, repo, pr, sha, base):
     return False
   if pr['head'].get('sha') != sha:
     return False
-  # GitHub can omit pull_requests on fork-origin workflow_run events. The
-  # live PR origin, exact run head, base and branch have been authenticated.
+  # Some fork-origin runs omit pull_requests. Resolving their origin can
+  # refresh the current status, but cannot prove which base was tested.
+  # Fail closed unless GitHub associates the run with the exact base.
   entries = run.get('pull_requests') or []
   if not entries:
-    return True
+    return False
   matches = [p for p in entries
        if p.get('number') == pr['number']
        and p.get('head', {}).get('sha') == sha

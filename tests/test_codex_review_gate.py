@@ -112,7 +112,7 @@ class CIProofTests(unittest.TestCase):
     self.assertFalse(gate.association(run, self.repo, self.pr(), SHA, SHA))
     self.assertFalse(gate.association(run, self.repo, dict(self.pr(), number=11), SHA, BASE))
     self.assertFalse(gate.association(dict(run, event='push'), self.repo, self.pr(), SHA, BASE))
-    self.assertTrue(gate.association(dict(run, pull_requests=[]), self.repo, self.pr(), SHA, BASE))
+    self.assertFalse(gate.association(dict(run, pull_requests=[]), self.repo, self.pr(), SHA, BASE))
 
   def test_missing_failed_or_skipped_ci_cannot_pass(self):
     paths = list(gate.EXPECTED_CI)
@@ -147,15 +147,24 @@ class CIProofTests(unittest.TestCase):
       self.assertEqual(gate.verify_ci_completion(self.repo, 1, BASE), 1)
       verify.assert_not_called()
 
-  def test_fork_run_without_association_resolves_authenticated_pr(self):
+  def test_fork_run_without_association_refreshes_but_cannot_prove_base(self):
     path = next(iter(gate.EXPECTED_CI))
     run = self.workflow_run(path, head_repository={'full_name': 'fork/repo'}, pull_requests=[])
     pr = self.pr(origin='fork/repo')
-    self.assertTrue(gate.association(run, self.repo, pr, SHA, BASE))
+    self.assertFalse(gate.association(run, self.repo, pr, SHA, BASE))
     self.assertFalse(gate.association(run, self.repo, self.pr(), SHA, BASE))
     with patch.object(gate, 'api_json', return_value=run), patch.object(gate, 'api_pages', return_value=[[pr]]), patch.object(gate, 'verify', return_value=0) as verify:
       self.assertEqual(gate.verify_ci_completion(self.repo, 1, BASE), 0)
       verify.assert_called_once_with(self.repo, self.number, SHA, BASE)
+
+  def test_fork_with_exact_base_association_can_pass(self):
+    path = next(iter(gate.EXPECTED_CI))
+    pr = self.pr(origin='fork/repo')
+    run = self.workflow_run(path, head_repository={'full_name': 'fork/repo'})
+    self.assertTrue(gate.association(run, self.repo, pr, SHA, BASE))
+    # Same head, but no authenticated CI proof of the new base.
+    pr['base']['sha'] = '3' * 40
+    self.assertFalse(gate.association(run, self.repo, pr, SHA, pr['base']['sha']))
 
   def test_stale_workflow_completion_refreshes_current_head(self):
     path = next(iter(gate.EXPECTED_CI))
