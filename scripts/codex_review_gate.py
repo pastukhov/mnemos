@@ -177,7 +177,8 @@ def ci_passed(repo, number, sha, base):
         for j in page['jobs']]
     for name in expected_jobs:
       matching = [j for j in jobs if j.get('name') == name]
-      if len(matching) != 1 or matching[0].get('status') != 'completed'                     or matching[0].get('conclusion') != 'success':
+      if (len(matching) != 1 or matching[0].get('status') != 'completed'
+          or matching[0].get('conclusion') != 'success'):
         return False
   return True
 
@@ -250,21 +251,34 @@ def verify_ci_completion(repo, run_id, base):
 
 
 def verify_base_update(repo, base):
-  # Trusted push on main only. Revoking prior success is essential even
-  # if the PR's head SHA does not move.
+  # Trusted main push. The PR API may temporarily return the old base SHA;
+  # never leave an earlier success in place on that account.
   main = api_json(f'repos/{repo}/branches/main')
   if main['commit']['sha'] != base:
     return 1
   pulls = [p for page in api_pages(f'repos/{repo}/pulls?state=open&base=main&per_page=100')
        for p in page]
-  for pr in pulls:
-    if pr['base']['sha'] != base:
-      continue
-    number, sha = pr['number'], pr['head']['sha']
-    # verify publishes pending/failure when the proof is not available.
-    # Do not stop checking other open PRs because one lacks green CI.
-    verify(repo, number, sha, base, attempts=1)
-  return 0
+  had_error = False
+  for listed in pulls:
+    try:
+      number = listed['number']
+      pr = api_json(f'repos/{repo}/pulls/{number}')
+      if pr['state'] != 'open' or pr['base']['ref'] != 'main':
+        continue
+      sha = pr['head']['sha']
+      # Avoid invalidating current proof from an older trusted push run.
+      if api_json(f'repos/{repo}/branches/main')['commit']['sha'] != base:
+        return 1
+      if pr['base']['sha'] != base:
+        publish(repo, sha, 'failure', 'Main advanced; exact-base CI required')
+        continue
+      # verify republishes pending/failure when the proof is not available.
+      verify(repo, number, sha, base, attempts=1)
+    except Exception as exc:
+      # One PR's API failure must not stop revalidating all other heads.
+      print(f'::error::Unable to revalidate PR: {type(exc).__name__}')
+      had_error = True
+  return int(had_error)
 
 
 if __name__ == '__main__':
@@ -273,6 +287,6 @@ if __name__ == '__main__':
     raise SystemExit(verify_summary_change(repo, int(os.environ['PR_NUMBER']), base))
   if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_run':
     raise SystemExit(verify_ci_completion(repo, int(os.environ['CI_RUN_ID']), base))
-  if os.environ.get('GITHUB_EVENT_NAME') == 'push':
+  if os.environ.get('GITHUB_EVENT_NAME') in ('push', 'workflow_dispatch'):
     raise SystemExit(verify_base_update(repo, base))
   raise SystemExit('Unsupported event')

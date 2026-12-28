@@ -179,10 +179,25 @@ class CIProofTests(unittest.TestCase):
   def test_base_update_revalidates_all_open_heads(self):
     pr = self.pr()
     second = dict(pr, number=11)
-    with patch.object(gate, 'api_json', return_value={'commit': {'sha': BASE}}), patch.object(gate, 'api_pages', return_value=[[pr, second]]), patch.object(gate, 'verify', side_effect=[1, 0]) as verify:
+    with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, pr, {'commit': {'sha': BASE}}, second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[pr, second]]), patch.object(gate, 'verify', side_effect=[1, 0]) as verify:
       self.assertEqual(gate.verify_base_update(self.repo, BASE), 0)
       self.assertEqual([x.args[1] for x in verify.call_args_list], [10, 11])
       self.assertTrue(all(x.kwargs == {'attempts': 1} for x in verify.call_args_list))
+
+  def test_stale_pr_base_api_still_invalidates_prior_success(self):
+    stale = self.pr()
+    stale['base']['sha'] = '3' * 40
+    with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, stale, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[stale]]), patch.object(gate, 'publish') as publish, patch.object(gate, 'verify') as verify:
+      self.assertEqual(gate.verify_base_update(self.repo, BASE), 0)
+      publish.assert_called_once_with(self.repo, SHA, 'failure', 'Main advanced; exact-base CI required')
+      verify.assert_not_called()
+
+  def test_base_update_continues_after_one_api_error(self):
+    first = self.pr()
+    second = dict(first, number=11)
+    with patch.object(gate, 'api_json', side_effect=[{'commit': {'sha': BASE}}, RuntimeError('API'), second, {'commit': {'sha': BASE}}]), patch.object(gate, 'api_pages', return_value=[[first, second]]), patch.object(gate, 'verify', return_value=0) as verify:
+      self.assertEqual(gate.verify_base_update(self.repo, BASE), 1)
+      verify.assert_called_once_with(self.repo, 11, SHA, BASE, attempts=1)
 
   def test_stale_base_push_ignores_outdated_event(self):
     with patch.object(gate, 'api_json', return_value={'commit': {'sha': SHA}}), patch.object(gate, 'api_pages') as pages:

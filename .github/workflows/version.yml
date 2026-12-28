@@ -1,6 +1,12 @@
 name: Version
 
 on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Expected exact main revision for trusted patch promotion
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -12,6 +18,11 @@ jobs:
   tag:
     runs-on: ubuntu-latest
     steps:
+      - name: Verify pinned promotion revision
+        if: github.event_name == 'workflow_dispatch' && inputs.expected_main_sha != ''
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: test "$GITHUB_REF" = refs/heads/main && test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -23,6 +34,12 @@ jobs:
         run: |
           VERSION=$(python scripts/next_version.py)
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Refuse stale promotion tagging
+        if: github.event_name == 'workflow_dispatch' && inputs.expected_main_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: test "$EXPECTED_MAIN_SHA" = "$(gh api repos/$GITHUB_REPOSITORY/branches/main --jq .commit.sha)"
       - name: Create tag
         if: steps.version.outputs.value != 'skip'
         env:

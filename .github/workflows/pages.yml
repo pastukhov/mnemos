@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Expected exact main revision for trusted patch promotion
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -21,6 +26,11 @@ jobs:
     environment:
       name: github-pages
     steps:
+      - name: Verify pinned promotion revision
+        if: github.event_name == 'workflow_dispatch' && inputs.expected_main_sha != ''
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: test "$GITHUB_REF" = refs/heads/main && test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
       - uses: actions/checkout@v4
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -41,6 +51,12 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Refuse stale promotion deployment
+        if: github.event_name == 'workflow_dispatch' && inputs.expected_main_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: test "$EXPECTED_MAIN_SHA" = "$(gh api repos/$GITHUB_REPOSITORY/branches/main --jq .commit.sha)"
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
