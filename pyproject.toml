@@ -9,7 +9,7 @@ description = "Mnemos Phase 1 memory gateway service"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-  "alembic>=1.14.0",
+  "alembic>=1.20.1",
   "fastapi>=0.115.0",
   "fastmcp>=3.1.0",
   "httpx>=0.29.0",
