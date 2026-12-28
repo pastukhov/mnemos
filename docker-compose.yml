@@ -16,7 +16,7 @@ services:
       retries: 10
 
   qdrant:
-    image: qdrant/qdrant:v1.13.6
+    image: qdrant/qdrant:v1.21.0
     ulimits:
       nofile:
         soft: 65536
